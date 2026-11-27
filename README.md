@@ -16,6 +16,8 @@ Log entries include timestamps, severity, process IDs, task durations, command a
 
 Failed tasks are recorded and later tasks continue. Unexpected failures are logged before the final summary. The script exits with code `1` if an update, elevation, or logging operation fails, and `0` on success. An unwritable log destination stops the run before updates start; a later write failure produces a warning and switches to console-only reporting.
 
+On Windows, Winget user-scoped packages are updated by the original non-elevated process and machine-scoped packages are updated by the elevated child. If the script itself is started with administrator privileges, Winget logs a warning and skips user-scoped packages because Winget does not permit those upgrades from an elevated process. When Visual Studio Code is running, the script temporarily pins it while upgrading the other user-scoped packages and removes the pin afterward, avoiding VS Code's in-use installer failure.
+
 ## Tests
 
 The unit suite uses Windows PowerShell 5.1 and Pester 5.7.1. Install the test dependency once:
@@ -41,3 +43,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Run-RegressionChec
 ```
 
 The unit suite follows [Pester 5's scoped mocking conventions](https://pester.dev/docs/v5/usage/mocking).
+
+The updater is independent of its working directory and can be launched by absolute path from any folder. On non-Windows systems it runs the available user-scoped package-manager updates and skips Windows-only machine updates. Logs use `$env:LOCALAPPDATA`, then `$env:XDG_STATE_HOME`, and finally `$HOME/.local/state`. Legacy PowerShell module updates follow the active process's `PSModulePath`.

@@ -80,6 +80,21 @@ Describe 'Persistent logging' {
         $script:LogFilePath | Should -BeLike "$env:LOCALAPPDATA\UpgradeEverything\Logs\Upgrade-*-$PID.log"
     }
 
+    It 'uses the platform state directory when LocalAppData is unavailable' {
+        $savedLocalAppData = $env:LOCALAPPDATA
+        $savedXdgStateHome = $env:XDG_STATE_HOME
+        try {
+            $env:LOCALAPPDATA = $null
+            $env:XDG_STATE_HOME = Join-Path $TestDrive 'state'
+            Initialize-UpdateLogging
+            $script:LogFilePath | Should -BeLike "$env:XDG_STATE_HOME\UpgradeEverything\Logs\Upgrade-*-$PID.log"
+        }
+        finally {
+            $env:LOCALAPPDATA = $savedLocalAppData
+            $env:XDG_STATE_HOME = $savedXdgStateHome
+        }
+    }
+
     It 'fails initialization when the destination cannot be written' {
         Mock Add-Content { throw 'access denied' }
         { Initialize-UpdateLogging -Path (Join-Path $TestDrive 'run.log') } | Should -Throw '*access denied*'
@@ -296,11 +311,13 @@ Describe 'User and machine routing' {
     BeforeEach {
         Reset-UpdateTestState
         Mock Invoke-ManagedUpdate {}
+        Mock Write-UpdateLog {}
     }
 
     It 'schedules user tools in the original invocation' {
         $MachineOnly = $false
         & $branches['-not $MachineOnly']
+        Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter { $Name -eq 'Winget (User scope)' }
         Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter { $Name -eq '.NET Tools' }
         Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter { $Name -eq 'Python Tools' }
         Should -Invoke Invoke-ManagedUpdate -Times 0 -ParameterFilter { $Name -eq 'Chocolatey' -or $Name -eq 'Windows OS' }
@@ -319,6 +336,25 @@ Describe 'User and machine routing' {
         Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter { $Name -eq 'Chocolatey' }
         Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter { $Name -eq 'Windows OS' }
         Should -Invoke Invoke-ManagedUpdate -Times 0 -ParameterFilter { $Name -eq '.NET Tools' -or $Name -eq 'Python Tools' }
+    }
+
+    It 'skips Windows machine tasks on other platforms' {
+        $isWindowsPlatform = $false
+        $MachineOnly = $false
+        & $branches['$isWindowsPlatform']
+        Should -Invoke Invoke-ManagedUpdate -Times 0
+        Should -Invoke Write-UpdateLog -Exactly -Times 1 -ParameterFilter {
+            $Message -like '*Windows machine-scoped updates are unavailable*' -and $Level -eq 'WARN'
+        }
+    }
+
+    It 'rejects machine-only mode on other platforms' {
+        $isWindowsPlatform = $false
+        $MachineOnly = $true
+        & $branches['$isWindowsPlatform']
+        Should -Invoke Invoke-ManagedUpdate -Exactly -Times 1 -ParameterFilter {
+            $Name -eq 'Unsupported machine-scoped updates'
+        }
     }
 }
 
@@ -354,6 +390,79 @@ Describe 'Elevation' {
         $MachineOnly = $true
         { & $actions['Machine-scoped updates'] } | Should -Throw '*require administrator privileges*'
         Should -Invoke Start-Process -Times 0
+    }
+}
+
+Describe 'Winget scopes' {
+    BeforeEach {
+        Reset-UpdateTestState
+        $isWindowsPlatform = $true
+        Mock Test-OptionalUpdateCommand { $true }
+        Mock Get-Process { $null } -ParameterFilter { $Name -eq 'Code' }
+        Mock Invoke-UpdateCommand {}
+        Mock Write-UpdateLog {}
+    }
+
+    It 'updates user-scoped packages from a non-elevated invocation' {
+        $isAdministrator = $false
+        & $actions['Winget (User scope)']
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            $Command -eq 'winget' -and ($Arguments -join ' ') -like '*--scope user'
+        }
+    }
+
+    It 'does not attempt user-scoped upgrades from an elevated invocation' {
+        $isAdministrator = $true
+        & $actions['Winget (User scope)']
+        Should -Invoke Invoke-UpdateCommand -Times 0
+        Should -Invoke Write-UpdateLog -Exactly -Times 1 -ParameterFilter {
+            $Message -like '*cannot update user-scoped packages from an elevated Windows process*' -and
+            $Level -eq 'WARN'
+        }
+    }
+
+    It 'limits the elevated process to machine-scoped packages' {
+        & $actions['Winget (Machine scope)']
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            $Command -eq 'winget' -and ($Arguments -join ' ') -like '*--scope machine'
+        }
+    }
+
+    It 'temporarily pins running Visual Studio Code while updating other user packages' {
+        $isAdministrator = $false
+        Mock Get-Process { [pscustomobject]@{ Name = 'Code' } } -ParameterFilter { $Name -eq 'Code' }
+        & $actions['Winget (User scope)']
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            ($Arguments -join ' ') -eq 'pin add --id Microsoft.VisualStudioCode --exact --blocking'
+        }
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            ($Arguments -join ' ') -like 'upgrade * --scope user'
+        }
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            ($Arguments -join ' ') -eq 'pin remove --id Microsoft.VisualStudioCode --exact'
+        }
+    }
+
+    It 'removes the temporary Visual Studio Code pin after another Winget failure' {
+        $isAdministrator = $false
+        Mock Get-Process { [pscustomobject]@{ Name = 'Code' } } -ParameterFilter { $Name -eq 'Code' }
+        Mock Invoke-UpdateCommand { throw 'upgrade failed' } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
+        { & $actions['Winget (User scope)'] } | Should -Throw '*upgrade failed*'
+        Should -Invoke Invoke-UpdateCommand -Exactly -Times 1 -ParameterFilter {
+            ($Arguments -join ' ') -eq 'pin remove --id Microsoft.VisualStudioCode --exact'
+        }
+    }
+
+    It 'preserves a pre-existing Visual Studio Code pin' {
+        $isAdministrator = $false
+        Mock Get-Process { [pscustomobject]@{ Name = 'Code' } } -ParameterFilter { $Name -eq 'Code' }
+        Mock Invoke-UpdateCommand { 'Microsoft.VisualStudioCode' } -ParameterFilter {
+            $Arguments[0] -eq 'pin' -and $Arguments[1] -eq 'list'
+        }
+        & $actions['Winget (User scope)']
+        Should -Invoke Invoke-UpdateCommand -Times 0 -ParameterFilter {
+            $Arguments[0] -eq 'pin' -and $Arguments[1] -in @('add', 'remove')
+        }
     }
 }
 
@@ -418,11 +527,37 @@ Describe 'PowerShell module scopes' {
         Should -Invoke Install-Module -Times 0
     }
 
+    It 'discovers custom <Scope> roots from PSModulePath' -TestCases @(
+        @{ Scope = 'CurrentUser'; ExpectedIndex = 0 },
+        @{ Scope = 'AllUsers'; ExpectedIndex = 1 }
+    ) {
+        param($Scope, $ExpectedIndex)
+        $savedModulePath = $env:PSModulePath
+        try {
+            $roots = @(
+                (Join-Path $HOME 'CustomPowerShellModules'),
+                (Join-Path $env:SystemDrive 'SharedPowerShellModules')
+            )
+            $env:PSModulePath = $roots -join [IO.Path]::PathSeparator
+            @(Get-ModuleScopeRoot -Scope $Scope) | Should -Contain $roots[$ExpectedIndex]
+            @(Get-ModuleScopeRoot -Scope $Scope) | Should -Not -Contain $roots[1 - $ExpectedIndex]
+        }
+        finally {
+            $env:PSModulePath = $savedModulePath
+        }
+    }
+
     Context 'Legacy PowerShellGet' {
         BeforeEach {
             Mock Get-Command { $null } -ParameterFilter { $Name -eq 'Update-PSResource' }
-            $userRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'
-            $machineRoot = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'
+            $userRoots = @(
+                (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'),
+                (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Modules')
+            )
+            $machineRoots = @(
+                (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
+                (Join-Path $env:ProgramFiles 'PowerShell\Modules')
+            )
         }
 
         It 'does nothing when no gallery-installed modules exist' {
@@ -430,34 +565,40 @@ Describe 'PowerShell module scopes' {
             Should -Invoke Install-Module -Times 0
         }
 
-        It 'updates only <Scope> modules and deduplicates installed versions' -TestCases @(
-            @{ Scope = 'CurrentUser'; ExpectedName = 'UserModule' },
-            @{ Scope = 'AllUsers'; ExpectedName = 'MachineModule' }
+        It 'updates only <Scope> modules from both PowerShell module roots and deduplicates versions' -TestCases @(
+            @{ Scope = 'CurrentUser'; ExpectedNames = @('UserModule', 'UserCoreModule') },
+            @{ Scope = 'AllUsers'; ExpectedNames = @('MachineModule', 'MachineCoreModule') }
         ) {
-            param($Scope, $ExpectedName)
+            param($Scope, $ExpectedNames)
             Mock Get-InstalledModule {
                 $installed = foreach ($version in @('1.0', '2.0')) {
-                    [pscustomobject]@{ Name = 'UserModule'; Repository = 'UserRepo'; InstalledLocation = "$userRoot\UserModule\$version" }
-                    [pscustomobject]@{ Name = 'MachineModule'; Repository = 'MachineRepo'; InstalledLocation = "$machineRoot\MachineModule\$version" }
+                    [pscustomobject]@{ Name = 'UserModule'; Repository = 'UserRepo'; InstalledLocation = "$($userRoots[0])\UserModule\$version" }
+                    [pscustomobject]@{ Name = 'UserCoreModule'; Repository = 'UserCoreRepo'; InstalledLocation = "$($userRoots[1])\UserCoreModule\$version" }
+                    [pscustomobject]@{ Name = 'MachineModule'; Repository = 'MachineRepo'; InstalledLocation = "$($machineRoots[0])\MachineModule\$version" }
+                    [pscustomobject]@{ Name = 'MachineCoreModule'; Repository = 'MachineCoreRepo'; InstalledLocation = "$($machineRoots[1])\MachineCoreModule\$version" }
                 }
                 Select-InstalledModuleStub -Modules $installed -Name $Name -AllVersions:$AllVersions
             }
             Invoke-PowerShellModuleUpdate -Scope $Scope
             Should -Invoke Get-InstalledModule -Exactly -Times 1 -ParameterFilter { -not $AllVersions }
-            Should -Invoke Get-InstalledModule -Exactly -Times 2 -ParameterFilter { $AllVersions -and $Name -and $Name -notmatch '[*?]' }
-            Should -Invoke Install-Module -Exactly -Times 1
+            Should -Invoke Get-InstalledModule -Exactly -Times 4 -ParameterFilter { $AllVersions -and $Name -and $Name -notmatch '[*?]' }
+            Should -Invoke Install-Module -Exactly -Times 2
             $expectedScope = $Scope
-            Should -Invoke Install-Module -Exactly -Times 1 -ParameterFilter {
-                $Name -eq $ExpectedName -and $Scope -eq $expectedScope -and $Force -and
-                $Repository -eq ($ExpectedName -replace 'Module$', 'Repo')
+            foreach ($expectedName in $ExpectedNames) {
+                $currentName = $expectedName
+                Should -Invoke Install-Module -Exactly -Times 1 -ParameterFilter {
+                    $Name -eq $currentName -and $Scope -eq $expectedScope -and $Force -and
+                    $Repository -eq ($currentName -replace 'Module$', 'Repo')
+                }
             }
         }
 
         It 'excludes PSWindowsUpdate and paths outside the module directory' {
             Mock Get-InstalledModule {
                 $installed = @(
-                    [pscustomobject]@{ Name = 'PSWindowsUpdate'; Repository = 'PSGallery'; InstalledLocation = "$userRoot\PSWindowsUpdate\1.0" }
-                    [pscustomobject]@{ Name = 'Outside'; Repository = 'PSGallery'; InstalledLocation = "${userRoot}Backup\Outside\1.0" }
+                    [pscustomobject]@{ Name = 'PSWindowsUpdate'; Repository = 'PSGallery'; InstalledLocation = "$($userRoots[0])\PSWindowsUpdate\1.0" }
+                    [pscustomobject]@{ Name = 'Outside'; Repository = 'PSGallery'; InstalledLocation = "$($userRoots[0])Backup\Outside\1.0" }
+                    [pscustomobject]@{ Name = 'CoreOutside'; Repository = 'PSGallery'; InstalledLocation = "$($userRoots[1])Backup\CoreOutside\1.0" }
                 )
                 Select-InstalledModuleStub -Modules $installed -Name $Name -AllVersions:$AllVersions
             }
