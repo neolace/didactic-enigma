@@ -466,6 +466,54 @@ Describe 'Winget scopes' {
     }
 }
 
+Describe 'pnpm updates' {
+    BeforeEach {
+        Reset-UpdateTestState
+        $script:PnpmCalls = @()
+        $script:PnpmUpdateDirectory = $null
+        Mock Get-Command { $null } -ParameterFilter { $Name -in @('npm', 'pnpm', 'bun', 'yarn') }
+        Mock Get-Command { [pscustomobject]@{ Name = 'pnpm' } } -ParameterFilter { $Name -eq 'pnpm' }
+        Mock Invoke-UpdateCommand {
+            $script:PnpmCalls += $Arguments -join ' '
+            if ($Arguments[0] -eq 'self-update') {
+                $script:PnpmUpdateDirectory = (Get-Location).Path
+                @(Get-ChildItem -LiteralPath $script:PnpmUpdateDirectory -Force).Count | Should -Be 0
+            }
+        }
+    }
+
+    It 'updates pnpm itself outside the caller project before updating global packages' {
+        $originalLocation = (Get-Location).Path
+        & $actions['Node/NPM Ecosystem']
+        $script:PnpmCalls.Count | Should -Be 2
+        $script:PnpmCalls[0] | Should -Be 'self-update'
+        $script:PnpmCalls[1] | Should -Be 'update --global'
+        $script:PnpmUpdateDirectory | Should -Not -Be $originalLocation
+        (Get-Location).Path | Should -Be $originalLocation
+        Test-Path -LiteralPath $script:PnpmUpdateDirectory | Should -BeFalse
+    }
+
+    It 'restores the location and removes the temporary directory when self-update fails' {
+        $originalLocation = (Get-Location).Path
+        Mock Invoke-UpdateCommand {
+            $script:PnpmUpdateDirectory = (Get-Location).Path
+            throw 'self-update failed'
+        } -ParameterFilter { $Command -eq 'pnpm' -and $Arguments[0] -eq 'self-update' }
+        { & $actions['Node/NPM Ecosystem'] } | Should -Throw '*self-update failed*'
+        (Get-Location).Path | Should -Be $originalLocation
+        Test-Path -LiteralPath $script:PnpmUpdateDirectory | Should -BeFalse
+        Should -Invoke Invoke-UpdateCommand -Times 0 -ParameterFilter {
+            $Command -eq 'pnpm' -and $Arguments[0] -eq 'update'
+        }
+    }
+
+    It 'does not invoke pnpm when it is absent' {
+        Mock Get-Command { $null } -ParameterFilter { $Name -eq 'pnpm' }
+        & $actions['Node/NPM Ecosystem']
+        Should -Invoke Invoke-UpdateCommand -Times 0
+    }
+}
+
 Describe 'Yarn compatibility' {
     BeforeEach {
         Reset-UpdateTestState

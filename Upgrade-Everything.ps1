@@ -293,6 +293,21 @@ if (-not $MachineOnly) {
             Invoke-UpdateCommand npm @('update', '--global')
         }
         if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+            # self-update can rewrite project pins; run outside any project.
+            $pnpmUpdateDirectory = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+            New-Item -ItemType Directory -Path $pnpmUpdateDirectory -ErrorAction Stop | Out-Null
+            try {
+                Push-Location -LiteralPath $pnpmUpdateDirectory -ErrorAction Stop
+                try {
+                    Invoke-UpdateCommand pnpm @('self-update')
+                }
+                finally {
+                    Pop-Location
+                }
+            }
+            finally {
+                Remove-Item -LiteralPath $pnpmUpdateDirectory -ErrorAction Stop
+            }
             Invoke-UpdateCommand pnpm @('update', '--global')
         }
         if (Get-Command bun -ErrorAction SilentlyContinue) {
