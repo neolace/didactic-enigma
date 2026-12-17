@@ -104,7 +104,9 @@ function Write-UpdateLog {
     }
     if (-not $FileOnly) {
         if ($Level -eq 'ERROR') {
-            Write-Error $line -ErrorAction Continue
+            # Status reporting must not create a second PowerShell error record.
+            # Task failures and the process exit code carry the failure state.
+            Write-Host $line -ForegroundColor Red
         }
         else {
             $color = switch ($Level) { 'SUCCESS' { 'Green' } 'WARN' { 'Yellow' } default { 'Cyan' } }
@@ -311,7 +313,12 @@ if (-not $MachineOnly) {
             Invoke-UpdateCommand pnpm @('update', '--global')
         }
         if (Get-Command bun -ErrorAction SilentlyContinue) {
-            Invoke-UpdateCommand bun @('upgrade')
+            try {
+                Invoke-UpdateCommand bun @('upgrade')
+            }
+            catch {
+                throw "Bun upgrade failed: $($_.Exception.Message) If Bun reports HTTPForbidden, check proxy/firewall access to its download endpoint and retry. The updater has not run the suggested remote installer."
+            }
         }
         if (Get-Command yarn -ErrorAction SilentlyContinue) {
             $yarnVersion = "$(Invoke-UpdateCommand yarn @('--version'))".Trim()
@@ -353,9 +360,9 @@ if ($isWindowsPlatform) {
             }
             Write-UpdateLog 'Requesting administrator approval for machine-scoped updates.'
             $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -MachineOnly -LogPath "{1}"' -f $PSCommandPath, $script:LogFilePath
-            $child = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -Wait -PassThru -ErrorAction Stop
+            $child = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
             if ($child.ExitCode -ne 0) {
-                throw "The elevated updater exited with code $($child.ExitCode)."
+                throw "The elevated updater exited with code $($child.ExitCode). See the [FAIL] and [COMMAND] entries from the elevated process in '$($script:LogFilePath)' for the failing machine task."
             }
         }
     }

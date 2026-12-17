@@ -16,6 +16,10 @@ Log entries include timestamps, severity, process IDs, task durations, command a
 
 Failed tasks are recorded and later tasks continue. Unexpected failures are logged before the final summary. The script exits with code `1` if an update, elevation, or logging operation fails, and `0` on success. An unwritable log destination stops the run before updates start; a later write failure produces a warning and switches to console-only reporting.
 
+Error status lines appear in red without generating additional PowerShell error records. The elevated updater runs in a hidden window; its task and command records are appended to the shared log. If machine updates fail, inspect that log's elevated-process `[FAIL]` entries for the cause.
+
+Bun's `HTTPForbidden` means its upgrade download was refused; check access through your proxy/firewall before retrying. The updater retains the failure and does not automatically execute Bun's suggested remote installer. An npm `allowScripts` warning is separate from this failure.
+
 On Windows, Winget user-scoped packages are updated by the original non-elevated process and machine-scoped packages are updated by the elevated child. If the script itself is started with administrator privileges, Winget logs a warning and skips user-scoped packages because Winget does not permit those upgrades from an elevated process. When Visual Studio Code is running, the script temporarily pins it while upgrading the other user-scoped packages and removes the pin afterward, avoiding VS Code's in-use installer failure.
 
 ## pnpm updates and npm script approval

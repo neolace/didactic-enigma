@@ -144,8 +144,8 @@ Describe 'Persistent logging' {
         Mock Add-Content { throw 'disk full' } -ParameterFilter { $Value -like '*Exit code: 0*' }
         Write-UpdateSummary
         $script:UpdateFailed | Should -BeTrue
-        Should -Invoke Write-Error -Exactly -Times 1 -ParameterFilter {
-            $Message -like '*Logging failed while writing the final result. Exit code: 1*'
+        Should -Invoke Write-Host -Exactly -Times 1 -ParameterFilter {
+            $Object -like '*Logging failed while writing the final result. Exit code: 1*' -and $ForegroundColor -eq 'Red'
         }
     }
 
@@ -279,7 +279,8 @@ Describe 'Invoke-ManagedUpdate' {
         Invoke-ManagedUpdate 'example' { throw 'failed download' }
         $script:UpdateFailed | Should -BeTrue
         Should -Invoke Write-Host -Times 0 -ParameterFilter { "$Object" -like '*[[]OK]*' }
-        Should -Invoke Write-Error -Exactly -Times 1 -ParameterFilter { "$Message" -like '*example*failed download*' }
+        Should -Invoke Write-Host -Exactly -Times 1 -ParameterFilter { "$Object" -like '*example*failed download*' -and $ForegroundColor -eq 'Red' }
+        Should -Invoke Write-Error -Times 0
     }
 
     It 'stops a multi-command action at the first failed command' {

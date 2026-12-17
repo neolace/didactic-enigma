@@ -82,7 +82,7 @@ $MachineOnly = $false
 function Start-Process {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'This test stub prevents real elevation.')]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'This test stub only returns a simulated process result.')]
-    param ($FilePath, $ArgumentList, $Verb, [switch]$Wait, [switch]$PassThru)
+    param ($FilePath, $ArgumentList, $Verb, $WindowStyle, [switch]$Wait, [switch]$PassThru)
     Assert-True ($FilePath -eq 'powershell.exe') 'Elevation selected the wrong executable.'
     Assert-True ($ArgumentList -match '-MachineOnly' -and $Verb -eq 'RunAs' -and $Wait -and $PassThru) 'Elevation did not select and wait for machine-only updates.'
     [pscustomobject]@{ ExitCode = 1 }
